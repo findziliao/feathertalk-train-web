@@ -52,12 +52,12 @@ def convert_mnn(onnx, output):
 
 
 class Network:
-    def __init__(self, path):
+    def __init__(self, path, *, threads=4):
         path = Path(path).resolve(strict=True)
         filename = mnn_filename(path)
         if filename:
             self.model = MNN.Interpreter(filename)
-            self.session = self.model.createSession({"backend": "CPU", "precision": "high", "numThread": 4})
+            self.session = self.model.createSession({"backend": "CPU", "precision": "high", "numThread": threads})
             return
         # MNN's Python extension opens narrow filenames on Windows.
         with tempfile.TemporaryDirectory(prefix="ft-mnn-", dir=os.environ.get("FEATHERTALK_MNN_TEMP")) as folder:
@@ -67,7 +67,7 @@ class Network:
             if not filename:
                 raise OSError("請將 FEATHERTALK_MNN_TEMP 設為只有英數字的可寫入資料夾")
             self.model = MNN.Interpreter(filename)
-            self.session = self.model.createSession({"backend": "CPU", "precision": "high", "numThread": 4})
+            self.session = self.model.createSession({"backend": "CPU", "precision": "high", "numThread": threads})
 
     def run(self, output, **arrays):
         changed = False
@@ -92,7 +92,7 @@ class Network:
 
 
 class Avatar:
-    def __init__(self, path):
+    def __init__(self, path, *, mouth_hd=None):
         path = Path(path)
         self.temp = None
         if path.is_file():
@@ -121,6 +121,7 @@ class Avatar:
         self.images = np.fromfile(path / "input.bin", dtype="uint8").reshape(self.count, 6, 144, 144)
         self.audio = Network(path / "feather_hubert.mnn")
         self.visual = Network(path / "feathertalk_144.mnn")
+        self.mouth_hd = Network(mouth_hd, threads=2) if mouth_hd else None
         self.yy, self.xx = np.mgrid[:144, :144].astype("float32") + .5
 
     def idle(self, index):
@@ -148,7 +149,7 @@ class Avatar:
         features = np.concatenate(parts).reshape(count * 2, 1024)
         return pcm, np.pad(features, ((20, 20), (0, 0)))
 
-    def frame(self, index, features, step):
+    def frame(self, index, features, step, *, enhance=True):
         i = index % self.count
         image = self.idle(i)
         if features is None:
@@ -171,10 +172,26 @@ class Avatar:
         size = (x2-x1, y2-y1)
         alpha = cv2.resize(mask, size)[..., None]
         roi = image[y1:y2, x1:x2]
-        roi[:] = np.clip(roi * (1-alpha) + cv2.resize(pred, size) * 255 * alpha, 0, 255)
+        if enhance:
+            original = pred
+            # Sharpen existing luminance texture inside the overlay without lifting its seam.
+            luma = cv2.cvtColor(pred, cv2.COLOR_BGR2GRAY)
+            detail = luma - cv2.GaussianBlur(luma, (0, 0), sigmaX=.85)
+            detail = np.sign(detail) * np.maximum(0.0, np.abs(detail) - 1.0/255)
+            pred = np.clip(pred + np.clip(0.85*detail, -10/255, 10/255)[..., None], 0, 1)
+            if self.mouth_hd:
+                low = cv2.resize(original, (112, 112), interpolation=cv2.INTER_AREA)
+                residual = self.mouth_hd.run("output", input=np.ascontiguousarray(low.transpose(2, 0, 1)[None]))[0, 0]
+                if residual.shape != (224, 224):
+                    raise ValueError("高清嘴部模型輸出尺寸無效")
+                pred = cv2.resize(pred, (224, 224), interpolation=cv2.INTER_CUBIC)
+                zone = np.exp(-((u*.70/.62)**4 + (down/.40)**4))
+                pred = np.clip(pred + (residual * cv2.resize(zone, (224, 224)))[..., None], 0, 1)
+        patch = cv2.resize(pred, size, interpolation=cv2.INTER_CUBIC if enhance else cv2.INTER_LINEAR)
+        roi[:] = np.clip(roi * (1-alpha) + patch * 255 * alpha, 0, 255)
         return image
 
-    def export(self, wav, destination, start=0):
+    def export(self, wav, destination, start=0, *, enhance=True):
         from guide_data import ffmpeg
 
         pcm, features = self.speech(wav)
@@ -186,7 +203,7 @@ class Avatar:
                 raise OSError("無法建立影片")
             try:
                 for i in range((len(pcm)+639)//640):
-                    writer.write(self.frame(start+i, features, i))
+                    writer.write(self.frame(start+i, features, i, enhance=enhance))
             finally:
                 writer.release()
             output = Path(folder) / "output.mp4"

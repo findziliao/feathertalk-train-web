@@ -34,3 +34,16 @@ dialog{width:min(520px,calc(100vw - 28px));border:1px solid var(--line);border-r
 .training-status{font-size:13px;margin:10px 0 0}
 
 .log-actions{justify-content:flex-end;margin-top:7px}.log-actions button{font-size:12px;padding:4px 7px}
+
+.detail-option{display:flex;gap:6px;align-items:center;font-size:14px;color:var(--muted)}
+.speech-panel{border-top:1px solid var(--line);margin-top:15px;padding-top:13px}
+.speech-panel h3{margin:0 0 8px;font-size:16px}
+.speech-panel textarea{width:100%;resize:vertical;margin:0 0 8px}
+#speech-status,.speech-turn p{font-size:14px;margin:8px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.speech-turn{border-radius:7px;background:#e8ece6;padding:3px 9px 9px;margin-top:8px}
+#speech-dialog{width:min(620px,calc(100vw - 28px));max-height:90vh}
+#speech-config-fields fieldset{border:1px solid var(--line);border-radius:8px;margin:8px 0;padding:8px 11px}
+#speech-config-fields label{font-size:14px}
+#speech-config-fields label:has(input[type=checkbox]){display:flex;align-items:center;gap:7px}
+#speech-config-fields input[type=checkbox]{margin:0;width:auto}
+#speech-config-fields select[name="tts.provider"],#speech-config-fields .edge-voice{display:block;width:100%;margin:10px 0}

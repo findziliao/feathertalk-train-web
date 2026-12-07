@@ -152,9 +152,25 @@ def regenerate_clip(project, index):
     print(f"第 {index} 段已就緒 · 可預覽影片", flush=True)
 
 
-def build(project):
+def export_visual_models(checkpoint, models):
+    sys.path.insert(0, str(gd.UPSTREAM/"FeatherTalk-CPP/tools"))
+    from export_models import export_visual
+    onnx = models/"feathertalk_144.onnx"
+    export_visual(Path(checkpoint), onnx, 17)
+    convert_mnn(onnx, models/"feathertalk_144.mnn")
+    probe = Network(models/"feathertalk_144.mnn").run("output",
+                input=np.zeros((1,6,144,144), np.float32), audio=np.zeros((1,40,1024), np.float32))
+    if probe.shape != (1,3,144,144) or not np.isfinite(probe).all():
+        raise ValueError("角色模型轉換驗證失敗")
+    shutil.copyfile(gd.WORK/"mnn-models/feather_hubert.mnn", models/"feather_hubert.mnn")
+
+
+def build(project, *, mouth_detail=False):
     from get_landmark import Landmark
     config = json.loads((project / "project.json").read_text("utf-8"))
+    current = project/"current.json"
+    if current.is_file():
+        mouth_detail = mouth_detail or bool(json.loads(current.read_text("utf-8")).get("qualityReport"))
     os.chdir(gd.UPSTREAM / "data_utils")
     torch.set_num_threads(4)
     cv2.setNumThreads(1)
@@ -224,26 +240,29 @@ def build(project):
             scores.append({"checkpoint": str(ck), **metrics})
         best = min(scores, key=lambda r: (r["aligned_mouth_mae_8bit"] >= r["shifted_mouth_mae_8bit"],
                                            r["aligned_mouth_mae_8bit"]))
-        sys.path.insert(0, str(gd.UPSTREAM/"FeatherTalk-CPP/tools"))
-        from export_models import export_visual
-        onnx = models/"feathertalk_144.onnx"
-        export_visual(Path(best["checkpoint"]), onnx, 17)
-        convert_mnn(onnx, models/"feathertalk_144.mnn")
-        probe = Network(models/"feathertalk_144.mnn").run("output",
-                    input=np.zeros((1,6,144,144), np.float32), audio=np.zeros((1,40,1024), np.float32))
-        if probe.shape != (1,3,144,144) or not np.isfinite(probe).all():
-            raise ValueError("角色模型轉換驗證失敗")
-        shutil.copyfile(gd.WORK/"mnn-models/feather_hubert.mnn", models/"feather_hubert.mnn")
+        export_visual_models(best["checkpoint"], models)
         save(models/"ready.json", {"selection": best, "validation": scores})
+    report = None
+    if mouth_detail:
+        from studio_mouth_detail import train
+        baseline = json.loads((models/"ready.json").read_text("utf-8"))["selection"]
+        selected, report = train(run, dataset, baseline, clips, locations, offsets)
+        models = report.parent/("export-" + digest(Path(selected["checkpoint"]))[:12])
+        models.mkdir(exist_ok=True)
+        if not (models/"ready.json").exists():
+            export_visual_models(selected["checkpoint"], models)
+            save(models/"ready.json", {"selection": selected, "report": str(report.relative_to(project))})
     print("建立待機循環及 Android 角色包", flush=True)
     release = project/"releases"/uuid.uuid4().hex
     args = SimpleNamespace(output=release/"avatar", models=models, demo_wav=locations[8]/"speech.wav",
                            native_frames=True, loop_transition_frames=8)
     pack_bundle(args, locations[0], info, choose_loop(locations[0], preroll=8, max_frames=450))
     export_avatar_zip(args.output, release/"avatar.zip")
-    save(project/"current.json", {"bundle": str(args.output.relative_to(project)),
-                                  "zip": str((release/"avatar.zip").relative_to(project)),
-                                  "materials": revisions})
+    result = {"bundle": str(args.output.relative_to(project)),
+              "zip": str((release/"avatar.zip").relative_to(project)), "materials": revisions}
+    if report:
+        result["qualityReport"] = str(report.relative_to(project))
+    save(project/"current.json", result)
     print("完成", flush=True)
 
 
@@ -251,6 +270,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("project", type=Path)
     parser.add_argument("--clip", type=int, choices=range(len(ROLES)))
+    parser.add_argument("--mouth-detail", action="store_true")
     from PySide6.QtCore import QLockFile
     args = parser.parse_args()
     project = args.project.resolve()
@@ -258,6 +278,6 @@ if __name__ == "__main__":
     if not lock.tryLock(0):
         raise SystemExit("此專案的背景工作仍在執行")
     if args.clip is None:
-        build(project)
+        build(project, mouth_detail=args.mouth_detail)
     else:
         regenerate_clip(project, args.clip)

@@ -139,6 +139,7 @@ def main():
     parser.add_argument("--oral-amplitude", type=float, default=0.0)
     parser.add_argument("--open-mouth-sampling", type=float, default=0.0)
     parser.add_argument("--bf16", action="store_true")
+    parser.add_argument("--decoder-only", action="store_true", help="train only the final visual decoder blocks")
     parser.add_argument("--resume", default="")
     parser.add_argument("--output", default="pilot")
     parser.add_argument("--dataset", type=Path, default=WORK / "train")
@@ -167,6 +168,10 @@ def main():
     pixel_loss = nn.L1Loss()
     perceptual_loss = make_perceptual(args.perceptual, device, args.bf16, args.mouth_perceptual)
     start = resume_if_any(args.resume, network, optimizer, device)
+    if args.decoder_only:
+        network.eval().requires_grad_(False)
+        for head in (network.up3, network.up4, network.outc):
+            head.train().requires_grad_(True)
     if args.lr is not None:
         for parameters in optimizer.param_groups:
             parameters["lr"] = args.lr

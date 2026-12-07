@@ -42,7 +42,7 @@ def build(dest):
             copy(item, packages/item.name)
     guide = dest/"feathertalk-guide"
     copy(HERE/"studio_web", guide/"studio_web")
-    for name in ("studio_server", "studio_engine", "studio_build", "guide_data", "review_guide",
+    for name in ("studio_server", "studio_engine", "studio_build", "studio_speech", "studio_mouth_detail", "studio_refine_hd", "guide_data", "review_guide",
                  "audit_sync", "guide_detail", "train_guide", "pack_android"):
         copy(HERE/(name+".py"), guide/(name+".py"))
     for name in ("SyncNetModel.py", "syncnet-hf.model"):

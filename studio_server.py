@@ -27,6 +27,7 @@ from guide_data import ffmpeg
 from pack_android import export_avatar_zip
 from studio_build import LINES, ROLES, clip_revision, default_video_prompt, save, video_prompt
 from studio_engine import Avatar
+from studio_speech import SpeechServices
 
 HERE = Path(__file__).resolve().parent
 DEMO = HERE / "work/mobile-bundle/ocean"
@@ -38,7 +39,8 @@ def key():
 
 
 def jpeg(image):
-    ok, data = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 85])
+    ok, data = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 95,
+                                           cv2.IMWRITE_JPEG_SAMPLING_FACTOR, cv2.IMWRITE_JPEG_SAMPLING_FACTOR_444])
     if not ok:
         raise ValueError("無法編碼畫格")
     return Response(data.tobytes(), mimetype="image/jpeg")
@@ -47,7 +49,8 @@ def jpeg(image):
 class Studio:
     def __init__(self, root):
         self.root = root.resolve()
-        self.project = self.job = self.avatar = self.voice = None
+        self.project = self.job = self.avatar = None
+        self.voices = {}
         self.failure = self.job_clip = None
         self.revision = 0
         self.lock = threading.RLock()
@@ -58,7 +61,8 @@ class Studio:
         if self.job and self.job.poll() is None:
             subprocess.run(["taskkill", "/PID", str(self.job.pid), "/T", "/F"], capture_output=True)
             self.job.wait(timeout=10)
-        self.avatar = self.voice = None
+        self.avatar = None
+        self.voices.clear()
         self.files.cleanup()
 
     def config(self):
@@ -75,8 +79,17 @@ class Studio:
         return self.config()
 
     def load(self, path):
-        self.avatar = Avatar(path)
-        self.voice = None
+        mouth_hd = None
+        if self.project:
+            current = self.project/"current.json"
+            if current.is_file():
+                release = json.loads(current.read_text("utf-8"))
+                if path == self.project/release["bundle"] and release.get("mouthHD"):
+                    candidate = self.project/release["mouthHD"]
+                    if candidate.is_file():
+                        mouth_hd = candidate
+        self.avatar = Avatar(path, mouth_hd=mouth_hd)
+        self.voices.clear()
         self.revision += 1
 
     def completed_bundle(self):
@@ -86,13 +99,15 @@ class Studio:
             return self.project / release["bundle"]
         return None
 
-    def start_job(self, credential=None, clip=None):
+    def start_job(self, credential=None, clip=None, *, mouth_detail=False):
         env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
         if credential:
             env["SILICONFLOW_API_KEY"] = credential
         cmd = [sys.executable, "-u", str(HERE/"studio_build.py"), str(self.project)]
         if clip is not None:
             cmd += ["--clip", str(clip)]
+        if mouth_detail:
+            cmd += ["--mouth-detail"]
         with (self.project/"studio.log").open("ab") as out:
             self.job = subprocess.Popen(cmd, env=env, cwd=HERE, stdout=out, stderr=subprocess.STDOUT,
                                         creationflags=subprocess.CREATE_NO_WINDOW)
@@ -143,7 +158,7 @@ class Studio:
                 "clips": clips, "training": training, "log": log, "running": self.running(), "activeClip": self.job_clip, "failure": self.failure, "demoAvailable": DEMO.is_dir(),
                 "projectId": self.project_id(), "candidates": candidates, "languages": list(LINES), "hasKey": bool(key()),
                 "avatar": {"frames": self.avatar.count, "revision": self.revision,
-                           "name": self.avatar.path.name} if self.avatar else None}
+                           "name": self.avatar.path.name, "mouthHD": self.avatar.mouth_hd is not None} if self.avatar else None}
 
     def project_id(self):
         return hashlib.sha256(os.fsencode(self.project)).hexdigest() if self.project else None
@@ -171,10 +186,13 @@ class Studio:
 
 
 def create_app(root):
+    cv2.setNumThreads(1)
     app = Flask(__name__, static_folder=str(HERE/"studio_web"), static_url_path="/ui")
     app.config.update(MAX_CONTENT_LENGTH=512 * 1024 ** 2, TRUSTED_HOSTS=["127.0.0.1", "localhost"],
                       SEND_FILE_MAX_AGE_DEFAULT=0)
     studio = Studio(root)
+    settings = Path(os.environ.get("LOCALAPPDATA", Path.home()))/"FeatherTalkStudio"/"speech.json"
+    speech = SpeechServices(settings, key)
     token = secrets.token_urlsafe(32)
 
     @app.before_request
@@ -194,7 +212,7 @@ def create_app(root):
 
     @app.errorhandler(Exception)
     def error(exc):
-        code = getattr(exc, "code", 400 if isinstance(exc, (ValueError, OSError)) else 500)
+        code = getattr(exc, "code", 502 if isinstance(exc, ConnectionError) else 400 if isinstance(exc, (ValueError, OSError)) else 500)
         return jsonify(error=getattr(exc, "description", str(exc)) or "處理失敗"), code
 
     @app.get("/")
@@ -229,7 +247,8 @@ def create_app(root):
                 folder.mkdir(parents=True, exist_ok=False)
                 save(folder/"project.json", {"language": "粵語", "photo": ""})
             studio.project = folder
-            studio.failure = studio.avatar = studio.voice = None
+            studio.failure = studio.avatar = None
+            studio.voices.clear()
             store = studio.completed_bundle()
             if store:
                 studio.load(store)
@@ -480,7 +499,9 @@ def create_app(root):
             studio.status()
             config = studio.editable()
             missing = [i for i in range(9) if not (studio.project/f"source-{i}.mp4").exists()]
-            if missing and (request.get_json(silent=True) or {}).get("localOnly"):
+            options = request.get_json(silent=True) or {}
+            mouth_detail = options.get("mouthDetail") is True
+            if missing and (options.get("localOnly") or mouth_detail):
                 abort(409, "請先備齊 9 段訓練素材")
             for i in missing:
                 if (studio.project/f"replacement-{i}"/f"generation-{i}.json").is_file():
@@ -488,7 +509,7 @@ def create_app(root):
             credential = key() if missing else None
             if missing and (not credential or not config["photo"]):
                 abort(400, "生成缺少的片段需要角色照片與矽基流動 API Key")
-            studio.start_job(credential)
+            studio.start_job(credential, mouth_detail=mouth_detail)
         return jsonify(ok=True)
 
     @app.post("/api/log/clear")
@@ -541,34 +562,111 @@ def create_app(root):
             path = studio.avatar.path / "frames" / f"{index % studio.avatar.count:03}.jpg"
             return send_file(path, max_age=3600)
 
+    @app.get("/api/speech/settings")
+    @app.post("/api/speech/settings")
+    def speech_settings():
+        with studio.lock:
+            if request.method == "POST":
+                return jsonify(speech.configure(request.get_json()))
+            return jsonify(speech.describe())
+
+    def spoken_text(data):
+        text = data.get("text", "")
+        if not isinstance(text, str) or not text.strip() or len(text.strip()) > 1500:
+            abort(400, "請輸入 1 至 1500 個字元")
+        return text.strip()
+
+    @app.post("/api/speech/asr")
+    def transcribe():
+        audio = request.files.get("file")
+        if not audio:
+            abort(400, "請先錄一段語音")
+        with tempfile.TemporaryDirectory(prefix="ft-recording-") as folder:
+            source = Path(folder)/"recording"
+            with source.open("wb") as out:
+                data = audio.stream.read(12 * 1024 ** 2 + 1)
+                if len(data) > 12 * 1024 ** 2:
+                    abort(413, "錄音超過 12 MiB")
+                out.write(data)
+            try:
+                return jsonify(text=speech.transcribe(source))
+            except subprocess.CalledProcessError:
+                abort(422, "無法讀取錄音，請重新錄製")
+
+    @app.post("/api/speech/llm")
+    def answer():
+        return jsonify(text=speech.complete(spoken_text(request.get_json())))
+
+    @app.post("/api/speech/llm/stream")
+    def stream_answer():
+        prompt = spoken_text(request.get_json())
+
+        def events():
+            received = False
+            try:
+                for delta in speech.stream_answer(prompt):
+                    if delta:
+                        received = True
+                        yield json.dumps({"delta": delta}, ensure_ascii=False) + "\n"
+                if not received:
+                    raise ConnectionError("LLM 回傳了空白答案。")
+                yield '{"done":true}\n'
+            except ConnectionError as error:
+                yield json.dumps({"error": str(error)}, ensure_ascii=False) + "\n"
+
+        return Response(events(), mimetype="application/x-ndjson",
+                        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+    def register_voice(source, start):
+        pcm, features = studio.avatar.speech(source)
+        start = start % studio.avatar.count
+        voice_id = uuid.uuid4().hex
+        studio.voices[voice_id] = (pcm, features, start)
+        while len(studio.voices) > 24 or (len(studio.voices) > 1 and sum(
+                pcm.nbytes + (0 if features is None else features.nbytes)
+                for pcm, features, _ in studio.voices.values()) > 160 * 1024**2):
+            studio.voices.pop(next(iter(studio.voices)))
+        return jsonify(id=voice_id, frames=(len(pcm)+639)//640, start=start)
+
+    @app.post("/api/speech/tts")
+    def synthesize():
+        data = request.get_json()
+        text = spoken_text(data)
+        with studio.lock:
+            if not studio.avatar or data.get("revision") != studio.revision:
+                abort(409, "請先載入角色")
+        audio = speech.synthesize(text)
+        with studio.lock, tempfile.TemporaryDirectory(dir=studio.files.name) as folder:
+            if not studio.avatar or data.get("revision") != studio.revision:
+                abort(409, "角色已切換，請重新試播")
+            path = Path(folder)/"synthesized.wav"
+            path.write_bytes(audio.getbuffer())
+            try:
+                return register_voice(path, int(data.get("start", 0)))
+            except subprocess.CalledProcessError:
+                abort(502, "TTS 回傳的音訊無法解碼")
+
     @app.post("/api/voice")
     def voice():
         with studio.lock:
             if not studio.avatar:
                 abort(409, "請先載入角色")
             file = request.files.get("file")
-            with tempfile.NamedTemporaryFile(dir=studio.files.name, suffix=".wav", delete=False) as stream:
-                source = Path(stream.name)
-                if file:
-                    shutil.copyfileobj(file.stream, stream)
-            try:
-                if not file:
-                    demo = studio.avatar.path/"short.wav"
-                    if not demo.exists():
-                        abort(404, "這個角色沒有內附 WAV")
-                    shutil.copyfile(demo, source)
-                pcm, features = studio.avatar.speech(source)
-            finally:
-                source.unlink()
-            start = request.form.get("start", default=0, type=int) % studio.avatar.count
-            voice_id = uuid.uuid4().hex
-            studio.voice = (voice_id, pcm, features, start)
-            return jsonify(id=voice_id, frames=(len(pcm)+639)//640, start=start)
+            start = request.form.get("start", default=0, type=int)
+            if not file:
+                demo = studio.avatar.path/"short.wav"
+                if not demo.exists():
+                    abort(404, "這個角色沒有內附 WAV")
+                return register_voice(demo, start)
+            with tempfile.TemporaryDirectory(dir=studio.files.name) as folder:
+                source = Path(folder)/"speech.wav"
+                file.save(source)
+                return register_voice(source, start)
 
     def get_voice(voice_id):
-        if studio.voice is None or studio.voice[0] != voice_id:
+        if voice_id not in studio.voices:
             abort(404)
-        return studio.voice[1:]
+        return studio.voices[voice_id]
 
     @app.get("/api/audio/<voice_id>")
     def audio(voice_id):
@@ -587,7 +685,8 @@ def create_app(root):
             pcm, features, start = get_voice(voice_id)
             if index * 640 >= len(pcm):
                 abort(404)
-            return jpeg(studio.avatar.frame(start+index, features, index))
+            start = request.args.get("base", default=start, type=int)
+            return jpeg(studio.avatar.frame(start+index, features, index, enhance=request.args.get("detail") != "0"))
 
     @app.get("/api/export/<kind>")
     def export(kind):
@@ -601,13 +700,18 @@ def create_app(root):
             if kind == "zip":
                 export_avatar_zip(studio.avatar.path, out)
             else:
-                pcm, _, start = get_voice(request.args.get("voice"))
+                voice_ids = request.args.get("voice", "").split(",")
+                if len(voice_ids) > 24:
+                    abort(400, "語音段落過多")
+                segments = [get_voice(voice_id) for voice_id in voice_ids]
+                pcm = np.concatenate([part[0] for part in segments]) if len(segments) > 1 else segments[0][0]
+                start = request.args.get("base", default=segments[0][2], type=int)
                 with tempfile.TemporaryDirectory(dir=folder) as scratch:
                     source = Path(scratch)/"speech.wav"
                     with wave.open(str(source), "wb") as wav:
                         wav.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
                         wav.writeframes(pcm.tobytes())
-                    studio.avatar.export(source, out, start)
+                    studio.avatar.export(source, out, start, enhance=request.args.get("detail") != "0")
             return send_file(out, as_attachment=True, download_name="feathertalk."+kind)
 
     return app
