@@ -1,0 +1,12 @@
+/work/
+/android/
+/bin/
+/.venv/
+/README-legacy.md
+__pycache__/
+.pytest_cache/
+*.pyc
+*.hprof
+*.log
+.env
+.env.*

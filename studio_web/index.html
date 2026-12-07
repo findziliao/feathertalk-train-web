@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>數字人訓練</title><link rel="stylesheet" href="/ui/style.css"><script src="/ui/app.js" defer></script></head>
+<body>
+<header><div class="brand"><strong>數字人訓練</strong></div><button id="settings" class="quiet">API 設定</button></header>
+<main>
+<section class="workspace" aria-labelledby="title">
+  <h1 id="title">製作角色</h1><div id="project" class="muted">建立新專案，或開啟已有專案。</div>
+  <div class="row project-actions"><button id="create">建立專案</button><button id="open" class="quiet">開啟專案</button></div>
+  <fieldset id="editor" disabled>
+  <section class="card portrait"><div class="photo-box"><img id="portrait" alt="目前的角色照片" hidden><span id="photo-empty">角色照片</span></div>
+    <div><h2>角色照片</h2><p>上傳一張正面照，或用 AI 生成角色肖像。</p><div class="row"><button id="generate" class="quiet">AI 生成角色圖</button><label class="button">上傳照片<input id="photo" type="file" accept="image/*"></label></div>
+    <label class="language">口播語言 <select id="language"></select></label></div>
+  </section>
+  <section class="card materials"><h2>訓練素材</h2><p id="summary"></p>
+    <ul id="clips"></ul>
+    <div class="row"><button id="build">生成影片並訓練</button><button id="retrain" class="quiet">重新訓練</button><button id="pause" class="quiet" disabled>暫停</button></div>
+    <p id="training-status" class="training-status" role="status" hidden></p>
+    <details id="progress"><summary>工作日誌</summary><div class="row log-actions"><button id="clear-log" class="quiet">清空日誌</button></div><pre id="log"></pre></details>
+  </section>
+  </fieldset>
+</section>
+<aside class="player" aria-labelledby="player-title">
+  <div class="player-head"><div><h2 id="player-title">引擎預覽</h2><p id="avatar">FeatherTalk 即時嘴形</p></div><span class="live" id="live">待載入</span></div>
+  <div class="stage"><canvas id="stage" hidden></canvas><video id="clip-video" controls playsinline preload="metadata" aria-label="訓練影片預覽" hidden></video><div id="stage-empty"><span aria-hidden="true">▷</span><p>載入角色後即可試播</p><button id="demo">載入示範角色</button></div></div>
+  <div id="clip-controls" class="row controls" hidden><button id="back-to-engine" class="quiet">返回引擎</button><p id="clip-status" role="status" hidden></p></div>
+  <div class="row controls"><label class="button">開啟角色 ZIP<input id="bundle" type="file" accept=".zip"></label><button id="own" class="quiet" disabled>載入專案角色</button></div>
+  <div class="row controls"><label class="button">選 WAV／接播<input id="voice" type="file" accept=".wav" multiple disabled></label><button id="sample" class="quiet" disabled>試播示範</button><button id="stop" class="quiet" disabled>停止</button></div>
+  <div class="row exports"><a id="zip" hidden>匯出角色 ZIP</a><a id="mp4" hidden>匯出 MP4</a></div>
+  <audio id="audio" preload="auto"></audio>
+</aside>
+</main>
+<div id="notice" role="status" hidden></div>
+<dialog id="input-dialog"><form method="dialog"><h2 id="dialog-title"></h2><label id="dialog-label" for="dialog-value"></label><div class="dialog-path"><input id="dialog-value" required><button type="button" id="browse-project" class="quiet" hidden aria-expanded="false" aria-controls="project-browser">瀏覽…</button></div>
+<section id="project-browser" aria-label="本機資料夾" hidden>
+  <div class="row"><button type="button" class="quiet" id="browse-drives">磁碟機</button><button type="button" class="quiet" id="browse-up">上一層</button></div>
+  <p id="browse-path"></p><p id="browse-error" role="status" hidden></p>
+  <ul id="browse-folders"></ul>
+</section><div class="row"><button value="cancel" formnovalidate class="quiet">取消</button><button value="ok">確認</button></div></form></dialog>
+<dialog id="portrait-dialog"><h2>AI 生成角色圖</h2><p>Tongyi-MAI/Z-Image-Turbo · 768 × 1024</p><textarea id="prompt" aria-label="角色描述" placeholder="例如：穿淺藍色制服的博物館導賞員，柔和自然光"></textarea><img id="candidate" alt="生成的角色候選圖" hidden><div id="generate-status" role="status"></div><div class="row"><button id="gen-submit">生成一張</button><button id="choose" class="quiet" disabled>使用這張角色圖</button><button id="gen-close" class="quiet">關閉</button></div></dialog>
+<dialog id="prompt-dialog" aria-labelledby="prompt-title">
+  <h2 id="prompt-title">影片提示詞</h2>
+  <p>這段文字會原樣送給 MiniMax-H3。修改後，對這一段按「生成」或「重新生成」即可使用。已提交的任務仍會使用提交時的文字。</p>
+  <label for="clip-prompt-text">完整提示詞</label>
+  <textarea id="clip-prompt-text" rows="8" maxlength="4000"></textarea>
+  <p id="clip-prompt-status" role="status" hidden></p>
+  <div class="row"><button id="save-clip-prompt">儲存提示詞</button><button id="reset-clip-prompt" class="quiet">恢復預設</button><button id="close-clip-prompt" class="quiet">關閉</button></div>
+</dialog>
+</body></html>
